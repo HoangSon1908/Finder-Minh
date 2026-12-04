@@ -1,1002 +1,491 @@
+"""Polymarket Pro Wallet Finder v10.3 — Lean Single-File Streamlit App (<500 LOC)."""
+
+from __future__ import annotations
+
+import inspect
 import json
+import math
 import os
-import asyncio
-import aiohttp
-import streamlit as st
-import pandas as pd
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+from urllib.parse import urlencode
 
-# --- CONSTANTS ---
-CONFIG_FILE = "config.json"
-GAMMA_URL = "https://gamma-api.polymarket.com/events/slug"
-CLOB_URL = "https://clob.polymarket.com"
-DEFAULT_CONCURRENCY = 20
+import numpy as np
+import pandas as pd
+import requests
+from requests.adapters import HTTPAdapter
+import streamlit as st
 
-CITIES_DATA = [
-    {"key": "seattle", "name": "Seattle", "polymarketCity": "seattle", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "losangeles", "name": "Los Angeles", "polymarketCity": "los-angeles", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "sanfrancisco", "name": "San Francisco", "polymarketCity": "san-francisco", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "denver", "name": "Denver", "polymarketCity": "denver", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "chicago", "name": "Chicago", "polymarketCity": "chicago", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "dallas", "name": "Dallas", "polymarketCity": "dallas", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "austin", "name": "Austin", "polymarketCity": "austin", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "houston", "name": "Houston", "polymarketCity": "houston", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "mexicocity", "name": "Mexico City", "polymarketCity": "mexico-city", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "panamacity", "name": "Panama City", "polymarketCity": "panama-city", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "miami", "name": "Miami", "polymarketCity": "miami", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "atlanta", "name": "Atlanta", "polymarketCity": "atlanta", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "nyc", "name": "New York", "polymarketCity": "nyc", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "toronto", "name": "Toronto", "polymarketCity": "toronto", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "buenosaires", "name": "Buenos Aires", "polymarketCity": "buenos-aires", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "saopaulo", "name": "São Paulo", "polymarketCity": "sao-paulo", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "london", "name": "London", "polymarketCity": "london", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "lagos", "name": "Lagos", "polymarketCity": "lagos", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "amsterdam", "name": "Amsterdam", "polymarketCity": "amsterdam", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "paris", "name": "Paris", "polymarketCity": "paris", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "munich", "name": "Munich", "polymarketCity": "munich", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "milan", "name": "Milan", "polymarketCity": "milan", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "madrid", "name": "Madrid", "polymarketCity": "madrid", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "warsaw", "name": "Warsaw", "polymarketCity": "warsaw", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "helsinki", "name": "Helsinki", "polymarketCity": "helsinki", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "capetown", "name": "Cape Town", "polymarketCity": "cape-town", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "telaviv", "name": "Tel Aviv", "polymarketCity": "tel-aviv", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "moscow", "name": "Moscow", "polymarketCity": "moscow", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "istanbul", "name": "Istanbul", "polymarketCity": "istanbul", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "ankara", "name": "Ankara", "polymarketCity": "ankara", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "jeddah", "name": "Jeddah", "polymarketCity": "jeddah", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "karachi", "name": "Karachi", "polymarketCity": "karachi", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "lucknow", "name": "Lucknow", "polymarketCity": "lucknow", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "kualalumpur", "name": "Kuala Lumpur", "polymarketCity": "kuala-lumpur", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "jakarta", "name": "Jakarta", "polymarketCity": "jakarta", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "singapore", "name": "Singapore", "polymarketCity": "singapore", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "hongkong", "name": "Hong Kong", "polymarketCity": "hong-kong", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "beijing", "name": "Beijing", "polymarketCity": "beijing", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "chengdu", "name": "Chengdu", "polymarketCity": "chengdu", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "chongqing", "name": "Chongqing", "polymarketCity": "chongqing", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "shanghai", "name": "Shanghai", "polymarketCity": "shanghai", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "shenzhen", "name": "Shenzhen", "polymarketCity": "shenzhen", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "taipei", "name": "Taipei", "polymarketCity": "taipei", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "qingdao", "name": "Qingdao", "polymarketCity": "qingdao", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "wuhan", "name": "Wuhan", "polymarketCity": "wuhan", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "guangzhou", "name": "Guangzhou", "polymarketCity": "guangzhou", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "manila", "name": "Manila", "polymarketCity": "manila", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "seoul", "name": "Seoul", "polymarketCity": "seoul", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "busan", "name": "Busan", "polymarketCity": "busan", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "tokyo", "name": "Tokyo", "polymarketCity": "tokyo", "marketType": ["highest", "lowest"], "status": "active"},
-    {"key": "wellington", "name": "Wellington", "polymarketCity": "wellington", "marketType": ["highest", "lowest"], "status": "active"}
-]
+VERSION = "10.3"
+BASE_V2 = "https://data-api.polymarket.com/v2"
+CLOB_HIST = "https://clob.polymarket.com/prices-history"
+VN_TZ = timezone(timedelta(hours=7))
+EVM_RE = re.compile(r"^0x[a-fA-F0-9]{40}$")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+|```|</?[a-zA-Z_][a-zA-Z0-9_-]*[^>]*>")
+ANCHORS = ("user", "status", "category", "time_period", "order_by", "sort_by", "sort_direction", "type", "side", "start")
+SETTLED_ST = ("CLOSED", "REDEEMABLE", "REDEEMABLE_LOST", "MERGEABLE")
 
-DEFAULT_FAVORITE_CITIES = [
-    "Tokyo", "Busan", "Singapore", "Shanghai", "Wuhan", "Chengdu", 
-    "Chongqing", "Beijing", "Kuala Lumpur", "Manila", 
-    "Guangzhou", "Lucknow", "Karachi", "Jeddah", "Tel Aviv", 
-    "Amsterdam", "Cape Town", "Paris", "Milan", "Warsaw", "Madrid", 
-    "London", "Ankara", "Helsinki", "Istanbul", "Moscow", "Wellington", "Taipei", "Shenzhen", "Munich", "Seoul"
-]
-
-MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
-
-# --- DEFAULT CONFIG ---
-DEFAULT_CONFIG = {
-    # 1. Cài đặt Highest
-    "scan_highest": True,
-    "h_filter_no": True,
-    "h_min_p_no": 80.0,
-    "h_max_p_no": 99.9,
-    "h_gap_filter_enabled": True,
-    "h_gap_top_k": 2,
-    "h_gap_value": 4,
-
-    # 2. Cài đặt Lowest
-    "scan_lowest": True,
-    "l_filter_no": True,
-    "l_min_p_no": 80.0,
-    "l_max_p_no": 99.9,
-    "l_gap_filter_enabled": True,
-    "l_gap_top_k": 1,
-    "l_gap_value": 3,
-
-    # Dùng chung
-    "selected_dates": ["Yesterday", "Today"],
-    "selected_cities": DEFAULT_FAVORITE_CITIES,
-    "excluded_cities": ["Lagos", "Hong Kong", "Jakarta", "Qingdao", "Denver"],
-    "ordered_markets": [],
-    "checked_markets": []
+CATEGORIES = {
+    "Weather (Thời tiết)": "WEATHER", "Esports (CS2/LoL/Dota)": "ESPORTS", "Sports (NBA/Tennis/Bóng đá)": "SPORTS",
+    "Finance (Cổ phiếu/Vàng)": "FINANCE", "Economics (Fed/CPI/GDP)": "ECONOMICS", "Politics (Chính trị)": "POLITICS",
+    "Crypto (Tiền mã hóa)": "CRYPTO", "Culture (Giải trí)": "CULTURE", "Mentions (Từ khóa)": "MENTIONS",
+    "Tech (Công nghệ/AI)": "TECH", "All Categories (Toàn sàn)": "OVERALL",
 }
+RANGES = {"Gộp chéo (Month + All)": "CROSS_MA", "Monthly (30d)": "MONTH", "All Time": "ALL", "Weekly (7d)": "WEEK"}
+PRESETS = {
+    "v10 Copyability (CLOB + LogG)": dict(min_pnl=500, min_pv=2.0, min_ev=20, max_mkts=6000, max_ev=2500, max_idle=14, min_ev_usd=40, min_hold=2.5, max_live=25, min_zs=72, min_rd=70, min_roi=2.0, min_edge=0.2, min_core=50, max_fav=22, max_hedge=12, max_drift=2.5, min_score=65, strict=False),
+    "Strict Copy-Trade (4/4)": dict(min_pnl=800, min_pv=3.0, min_ev=25, max_mkts=6000, max_ev=2500, max_idle=10, min_ev_usd=60, min_hold=3.0, max_live=20, min_zs=75, min_rd=78, min_roi=4.5, min_edge=1.5, min_core=65, max_fav=15, max_hedge=10, max_drift=2.0, min_score=72, strict=True),
+}
+_FRAGMENT = getattr(st, "fragment", lambda fn: fn)
+_HAS_BORDER = "border" in inspect.signature(st.metric).parameters
 
-# ==========================================
-# OOP CLASS: QUẢN LÝ THỜI GIAN & COUNTDOWN RESOLVE
-# ==========================================
-class CityTimeManager:
-    """Quản lý múi giờ UTC và đếm ngược thời gian đến 12h đêm (resolve) của Market"""
-    
-    CITY_UTC_OFFSET = {
-        # Châu Á & Trung Đông
-        "Tokyo": 9, "Seoul": 9, "Busan": 9,
-        "Beijing": 8, "Chengdu": 8, "Chongqing": 8, "Shanghai": 8,
-        "Shenzhen": 8, "Guangzhou": 8, "Wuhan": 8, "Qingdao": 8,
-        "Hong Kong": 8, "Taipei": 8, "Kuala Lumpur": 8, "Singapore": 8, "Manila": 8,
-        "Jakarta": 7, "Lucknow": 5.5, "Karachi": 5, "Jeddah": 3, "Tel Aviv": 2,
+def sf(v: Any, d: float = 0.0) -> float:
+    try:
+        f = float(v) if v is not None and not isinstance(v, (bool, dict, list)) else d
+        return d if math.isnan(f) or math.isinf(f) else f
+    except Exception:
+        return d
 
-        # Châu Âu & Châu Phi
-        "Moscow": 3, "Istanbul": 3, "Ankara": 3, "Helsinki": 2,
-        "Warsaw": 1, "Munich": 1, "Amsterdam": 1,
-        "Paris": 1, "Milan": 1, "Madrid": 1, "London": 0, "Cape Town": 2, "Lagos": 1,
+def clean_text(v: Any, n: int = 80) -> str:
+    s = re.sub(r"\s+", " ", _CTRL_RE.sub(" ", str(v or ""))).strip()
+    return (s[: n - 1].rstrip() + "…") if len(s) > n else s
 
-        # Châu Mỹ & Châu Đại Dương
-        "Toronto": -5, "New York": -5, "Miami": -5, "Atlanta": -5,
-        "Chicago": -6, "Dallas": -6, "Austin": -6, "Houston": -6,
-        "Mexico City": -6, "Panama City": -5, "Denver": -7,
-        "Los Angeles": -8, "San Francisco": -8, "Seattle": -8,
-        "Buenos Aires": -3, "São Paulo": -3, "Wellington": 12
-    }
+def to_epoch(v: Any) -> float | None:
+    if v is None or isinstance(v, bool):
+        return None
+    f = sf(v, -1.0)
+    if f > 0:
+        return f / 1000.0 if f > 1e11 else f
+    dt = pd.to_datetime(str(v).strip(), utc=True, errors="coerce")
+    return None if pd.isna(dt) else float((dt - pd.Timestamp("1970-01-01", tz="UTC")).total_seconds())
 
-    @classmethod
-    def get_resolve_info(cls, city_name: str, date_str: str):
-        """
-        Trả về (số giây còn lại, chuỗi hiển thị).
-        Nếu đã hết hạn, trả về (float('inf'), 'Đã hết hạn') để sắp xếp xuống cuối.
-        """
-        offset = cls.CITY_UTC_OFFSET.get(city_name)
-        if offset is None:
-            return float('inf'), ""
-        
+def to_epoch_series(s: pd.Series) -> pd.Series:
+    if s.empty:
+        return pd.Series(dtype="float64", index=s.index)
+    num = pd.to_numeric(s, errors="coerce").where(lambda x: x > 0, np.nan)
+    out = pd.Series(np.where(num > 1e11, num / 1000.0, num), index=s.index, dtype="float64")
+    need = out.isna() & s.notna() & (s.astype(str).str.strip() != "")
+    if need.any():
+        dt = pd.to_datetime(s[need], format="mixed", utc=True, errors="coerce")
+        ok = dt.notna()
+        if ok.any():
+            out.loc[dt[ok].index] = (dt[ok] - pd.Timestamp("1970-01-01", tz="UTC")).dt.total_seconds().to_numpy("float64")
+    return out
+
+# ---------------- THREAD-SAFE HTTP & POLYMARKET v2 ----------------
+def _make_pool(pool_size: int = 16) -> tuple[Callable[[], requests.Session], Callable[[], None]]:
+    tls, created, lock = threading.local(), [], threading.Lock()
+    def get_s() -> requests.Session:
+        if not hasattr(tls, "s"):
+            s = requests.Session()
+            s.mount("https://", HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size))
+            tls.s = s
+            with lock:
+                created.append(s)
+        return tls.s
+    return get_s, lambda: [s.close() for s in created]
+
+def fetch_json(get_s: Callable[[], requests.Session], url: str, params: dict[str, Any], stats: dict[str, int], lock: threading.Lock, attempts: int = 3) -> Any:
+    for i in range(attempts):
         try:
-            now_utc = datetime.now(timezone.utc)
-            city_now = now_utc + timedelta(hours=offset)
-            
-            target_date = datetime.strptime(date_str, "%d/%m/%Y")
-            resolve_time = datetime(target_date.year, target_date.month, target_date.day, 23, 59, 59, tzinfo=timezone.utc)
-            city_now_unaware = city_now.replace(tzinfo=timezone.utc)
-            
-            diff = resolve_time - city_now_unaware
-            total_seconds = diff.total_seconds()
-            
-            if total_seconds <= 0:
-                return float('inf'), "Đã hết hạn"
-            
-            hours = int(total_seconds // 3600)
-            minutes = int((total_seconds % 3600) // 60)
-            
-            display_str = f"còn {hours}h {minutes:02d}m" if hours > 0 else f"còn {minutes}m"
-            return total_seconds, display_str
-        except Exception:
-            return float('inf'), ""
-
-    @classmethod
-    def get_seconds_until_resolve(cls, city_name: str, date_str: str) -> float:
-        secs, _ = cls.get_resolve_info(city_name, date_str)
-        return secs
-
-    @classmethod
-    def get_hours_until_resolve(cls, city_name: str, date_str: str) -> str:
-        _, disp = cls.get_resolve_info(city_name, date_str)
-        return disp
-
-
-# ==========================================
-# OOP CLASS: QUẢN LÝ CẤU HÌNH VÀ STATE
-# ==========================================
-class ConfigManager:
-    """Quản lý việc nạp, lưu file cấu hình và cập nhật trạng thái session"""
-
-    @staticmethod
-    def load_saved_config() -> dict:
-        if os.path.exists(CONFIG_FILE):
+            r = get_s().get(url, params=params, timeout=(8.0, 18.0))
+        except requests.RequestException:
+            time.sleep(0.35 * (i + 1))
+            continue
+        if r.status_code == 200:
             try:
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    saved = json.load(f)
-                    cfg = DEFAULT_CONFIG.copy()
-                    cfg.update(saved)
-                    return cfg
-            except Exception:
-                return DEFAULT_CONFIG.copy()
-        return DEFAULT_CONFIG.copy()
-
-    @staticmethod
-    def save_config_to_file(cfg: dict):
-        try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            st.error(f"Lỗi khi lưu cấu hình: {e}")
-
-    @classmethod
-    def toggle_ordered_status(cls, event_title: str):
-        if event_title in st.session_state.ordered_markets:
-            st.session_state.ordered_markets.remove(event_title)
+                return r.json()
+            except ValueError:
+                return None
+        if r.status_code == 429:
+            with lock:
+                stats["429"] += 1
+            time.sleep(min(6.0, sf(r.headers.get("Retry-After"), 1.0 * (i + 1))))
+        elif r.status_code >= 500:
+            time.sleep(0.45 * (i + 1))
         else:
-            st.session_state.ordered_markets.append(event_title)
-            if event_title in st.session_state.checked_markets:
-                st.session_state.checked_markets.remove(event_title)
-        if "current_config" in st.session_state:
-            st.session_state.current_config["ordered_markets"] = st.session_state.ordered_markets
-            st.session_state.current_config["checked_markets"] = st.session_state.checked_markets
-            cls.save_config_to_file(st.session_state.current_config)
+            return None
+    return None
 
-    @classmethod
-    def toggle_checked_status(cls, event_title: str):
-        if event_title in st.session_state.checked_markets:
-            st.session_state.checked_markets.remove(event_title)
-        else:
-            st.session_state.checked_markets.append(event_title)
-            if event_title in st.session_state.ordered_markets:
-                st.session_state.ordered_markets.remove(event_title)
-        if "current_config" in st.session_state:
-            st.session_state.current_config["ordered_markets"] = st.session_state.ordered_markets
-            st.session_state.current_config["checked_markets"] = st.session_state.checked_markets
-            cls.save_config_to_file(st.session_state.current_config)
+def fetch_cursor(
+    get_s: Callable[[], requests.Session], url: str, base_params: dict[str, Any], stats: dict[str, int], lock: threading.Lock,
+    max_pages: int = 6, stop_ts: float | None = None, ts_keys: tuple[str, ...] = ("last_event_at", "timestamp"),
+    start_cursor: str | None = None, min_pnl_stop: float | None = None,
+) -> tuple[list[dict[str, Any]], bool, str | None]:
+    clean = {k: v for k, v in base_params.items() if v is not None}
+    anc = {k: clean[k] for k in ANCHORS if k in clean}
+    params = {**anc, "cursor": start_cursor} if start_cursor else dict(clean)
+    rows, seen, more, nxt, stopped = [], ({start_cursor} if start_cursor else set()), False, None, False
+    for _ in range(max(1, max_pages)):
+        if (pay := fetch_json(get_s, url, params, stats, lock)) is None:
+            break
+        batch = pay if isinstance(pay, list) else (pay.get("data") or pay.get("results") or pay.get("leaderboard") or [])
+        pag = pay.get("pagination") or {} if isinstance(pay, dict) else {}
+        nxt = pag.get("next_cursor") or (pay.get("next_cursor") if isinstance(pay, dict) else None)
+        more = bool(pag.get("has_more", bool(nxt)))
+        if not batch:
+            return rows, False, nxt
+        for r in batch:
+            if stop_ts is not None:
+                t = next((x for k in ts_keys if (x := to_epoch(r.get(k))) is not None), None)
+                if t is not None and t < stop_ts:
+                    stopped = True
+                    continue
+            rows.append(r)
+        if min_pnl_stop is not None and sf(batch[-1].get("pnl") or batch[-1].get("total_pnl")) < min_pnl_stop:
+            stopped = True
+        if stopped or not more or not nxt or nxt in seen:
+            break
+        seen.add(nxt)
+        params = {**anc, "cursor": nxt}
+    return rows, (more and not stopped), nxt
 
-    @classmethod
-    def clear_all_flags(cls):
-        st.session_state.ordered_markets = []
-        st.session_state.checked_markets = []
-        if "current_config" in st.session_state:
-            st.session_state.current_config["ordered_markets"] = []
-            st.session_state.current_config["checked_markets"] = []
-            cls.save_config_to_file(st.session_state.current_config)
+# ---------------- CANONICAL LEDGER ----------------
+def _col(df: pd.DataFrame, names: tuple[str, ...], default: Any = None) -> pd.Series:
+    return next((df[n] for n in names if n in df.columns), pd.Series([default] * len(df), index=df.index))
 
+def build_ledger(raw_pos: list[dict[str, Any]], raw_act: list[dict[str, Any]], sells_complete: bool = True, window_days: int = 0, now_ts: float | None = None) -> pd.DataFrame:
+    if not raw_pos:
+        return pd.DataFrame()
+    df = pd.DataFrame(raw_pos)
+    df["status"] = _col(df, ("status", "_q"), "CLOSED").astype(str).str.upper()
+    for dst, ks in (("condition_id", ("condition_id",)), ("token_id", ("token_id", "asset", "asset_id")), ("event_id", ("event_id",)), ("event_slug", ("event_slug", "slug")), ("outcome", ("outcome",))):
+        df[dst] = _col(df, ks, "").astype(str).str.strip()
+    key = np.where(df["token_id"] != "", df["token_id"] + "|" + df["status"], df["condition_id"] + "|" + df["outcome"].str.lower() + "|" + df["status"])
+    df = df.loc[~pd.Series(key, index=df.index).duplicated(keep="first")].reset_index(drop=True)
 
-# ==========================================
-# OOP CLASS: QUÉT VÀ PHÂN TÍCH POLYMARKET
-# ==========================================
-class MarketScanner:
-    """Xử lý phân tích bracket, kết nối API Polymarket và lọc market"""
+    df["avg_price"] = pd.to_numeric(_col(df, ("avg_price",)), errors="coerce").fillna(0.0)
+    df["total_size"] = pd.to_numeric(_col(df, ("total_size",)), errors="coerce").fillna(0.0)
+    ec, tc = pd.to_numeric(_col(df, ("entry_cost_usdc",)), errors="coerce").fillna(0.0), pd.to_numeric(_col(df, ("total_cost_usdc",)), errors="coerce").fillna(0.0)
+    rpnl, cv = pd.to_numeric(_col(df, ("realized_pnl",)), errors="coerce").fillna(0.0), pd.to_numeric(_col(df, ("current_value",)), errors="coerce").fillna(0.0)
+    upnl = pd.to_numeric(_col(df, ("unrealized_pnl",)), errors="coerce").fillna(pd.Series(np.where(df["status"] == "OPEN", cv - ec, 0.0), index=df.index)).fillna(0.0)
+    df["total_pnl"] = rpnl + upnl
+    df["pos_first_ts"], df["pos_last_ts"] = to_epoch_series(_col(df, ("first_entry_at", "created_at"))), to_epoch_series(_col(df, ("last_event_at", "updated_at", "timestamp")))
+    for c, v in (("act_buy", 0.0), ("buy_cnt", 0), ("sell_cnt", 0), ("first_buy_ts", np.nan), ("last_exit_ts", np.nan)):
+        df[c] = v
+    if raw_act:
+        a = pd.DataFrame(raw_act)
+        a["tp"], a["sd"] = _col(a, ("type", "activity_type"), "TRADE").astype(str).str.upper(), _col(a, ("side",), "").astype(str).str.upper()
+        a["tk"] = _col(a, ("token_id", "asset", "asset_id"), "").astype(str).str.strip()
+        u = pd.to_numeric(_col(a, ("usdc_size", "amount_usdc", "amount")), errors="coerce").fillna(0.0)
+        a["u"] = np.where(u > 0, u, pd.to_numeric(_col(a, ("price",)), errors="coerce").fillna(0) * pd.to_numeric(_col(a, ("size",)), errors="coerce").fillna(0))
+        a["ts"] = to_epoch_series(_col(a, ("timestamp", "created_at")))
+        for sd, cols, agg in (
+            ("BUY", ["act_buy", "buy_cnt", "first_buy_ts"], dict(act_buy=("u", "sum"), buy_cnt=("u", "count"), first_buy_ts=("ts", "min"))),
+            ("SELL", ["sell_cnt", "last_exit_ts"], dict(sell_cnt=("u", "count"), last_exit_ts=("ts", "max"))),
+        ):
+            sub = a[(a["tp"] == "TRADE") & (a["sd"] == sd) & (a["tk"] != "")]
+            if not sub.empty:
+                df = df.drop(columns=cols).merge(sub.groupby("tk", as_index=False).agg(**agg), left_on="token_id", right_on="tk", how="left").drop(columns=["tk"])
+        for c in ("act_buy", "buy_cnt", "sell_cnt"):
+            df[c] = df[c].fillna(0)
 
-    @staticmethod
-    def parse_val(title: str) -> float:
-        if not title:
-            return 0.0
-        text = str(title).lower()
-        text = re.sub(r"(january|february|march|april|may|june|july|august|september|october|november|december|\b\d{4}\b)", "", text)
+    pos_c = np.maximum(ec, tc)
+    ts_c = np.where((df["act_buy"] <= 0.05) & (pos_c <= 0.05) & (df["total_size"] > 0) & (df["avg_price"] > 0.001) & (df["avg_price"] <= 1.0), df["total_size"] * df["avg_price"], 0.0)
+    imp_c = np.where((df["avg_price"] > 0.001) & (df["avg_price"] < 0.999) & (rpnl > 0), rpnl * df["avg_price"] / (1.0 - df["avg_price"]), np.where(rpnl < 0, rpnl.abs(), 0.0))
+    df["true_cost"] = np.where(np.maximum(df["act_buy"], pos_c) > 0.05, np.maximum(df["act_buy"], pos_c), np.where(ts_c > 0.05, ts_c, imp_c))
+    df = df[(df["status"] == "OPEN") | (df["total_pnl"].abs() > 1e-6) | (df["true_cost"] > 0.01)].reset_index(drop=True)
+    if df.empty:
+        return df
 
-        m_below = re.search(r"([-+]?\d+(?:\.\d+)?)\s*(?:°f|f|°c|c)?\s*(?:or\s*below|or\s*lower|or\s*less)", text)
-        if m_below:
-            return float(m_below.group(1)) - 0.5
+    df["first_ts"] = df["first_buy_ts"].fillna(df["pos_first_ts"]).fillna(df["pos_last_ts"])
+    df["last_ts"] = df["pos_last_ts"].fillna(df["last_exit_ts"]).fillna(df["first_ts"])
+    exit_t = df["last_exit_ts"].fillna(df["pos_last_ts"])
+    df["hold_hours"] = np.where(df["first_ts"].notna() & exit_t.notna() & (exit_t >= df["first_ts"]), (exit_t - df["first_ts"]) / 3600.0, np.nan)
+    if window_days > 0:
+        cut = (time.time() if now_ts is None else now_ts) - window_days * 86400.0
+        df = df[(df["status"] == "OPEN") | (df["last_ts"] >= cut) | (df["first_ts"] >= cut)].reset_index(drop=True)
+        if df.empty:
+            return df
 
-        m_above = re.search(r"([-+]?\d+(?:\.\d+)?)\s*(?:°f|f|°c|c)?\s*(?:or\s*higher|or\s*above|or\s*more)", text)
-        if m_above:
-            return float(m_above.group(1)) + 0.5
+    # Fix Polymarket v2 bug: unburned total losses appear with status=REDEEMABLE
+    df["is_win"] = np.where(df["status"] == "REDEEMABLE_LOST", False, df["total_pnl"] > 0)
+    df["has_act"] = (df["buy_cnt"] + df["sell_cnt"]) > 0
+    df["is_hold"] = (df["status"] != "OPEN") & (df["sell_cnt"] == 0) & (sells_complete | df["has_act"])
+    df["event_cluster_id"] = np.where(df["event_id"] != "", "ev:" + df["event_id"], np.where(df["event_slug"] != "", "slug:" + df["event_slug"], "cid:" + df["condition_id"]))
+    sig = df[(df["condition_id"] != "") & (df["true_cost"] >= 10.0)]
+    df["is_hedged"] = df["condition_id"].isin(set(sig.groupby("condition_id")["outcome"].nunique().loc[lambda s: s >= 2].index))
+    return df
 
-        m_range = re.search(r"([-+]?\d+(?:\.\d+)?)\s*(?:-|to)\s*([-+]?\d+(?:\.\d+)?)", text)
-        if m_range:
-            return (float(m_range.group(1)) + float(m_range.group(2))) / 2.0
+# ---------------- CLOB TRANSFERABILITY + v10.3 COPYABILITY ----------------
+def analyze_clob_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    pre_d, d1m, d5m, clv = [], [], [], []
+    for s in samples:
+        ep, ets = sf(s.get("entry_price")), int(sf(s.get("entry_ts")))
+        pts = sorted([(int(sf(h.get("t"))), sf(h.get("p"))) for h in (s.get("history") or []) if h.get("t") is not None])
+        if not (0.03 <= ep <= 0.97) or ets <= 0 or len(pts) < 3:
+            continue
+        p_pre = next((p for t, p in reversed(pts) if t <= ets), None)
+        p1, p5 = next((p for t, p in pts if t >= ets + 60), None), next((p for t, p in pts if t >= ets + 300), None)
+        if p1 is None:
+            continue
+        nt = [(t, p) for t, p in pts if t >= ets + 60 and 0.03 <= p <= 0.97]
+        p_ref = (next((p for t, p in nt if t >= ets + 3600), None) if (len(nt) >= 2 and nt[len(nt) // 2][0] >= ets + 3600) else (nt[len(nt) // 2][1] if len(nt) >= 2 else None))
+        d1m.append((p1 - ep) * 100.0)
+        if p_pre is not None:
+            pre_d.append((ep - p_pre) * 100.0)
+        if p5 is not None:
+            d5m.append((p5 - ep) * 100.0)
+        if p_ref is not None:
+            clv.append((p_ref - p1) * 100.0)
+    n = len(d1m)
+    med1, med_clv = (round(float(np.median(d1m)), 2) if n else None), (round(float(np.median(clv)), 2) if clv else None)
+    mk, sn = (round(sum(x < -0.5 for x in pre_d) / len(pre_d) * 100.0, 1) if pre_d else None), (round(sum(x > 2.0 for x in d1m) / n * 100.0, 1) if n else None)
+    cls = "INSUFFICIENT" if (n < 3 or med1 is None) else ("LATENCY_SNIPER" if (med1 > 2.0 or (sn or 0) >= 45) else ("PASSIVE_MAKER" if (mk or 0) >= 55 else ("SLOW_ALPHA" if (med1 <= 1.0 and (med_clv is None or med_clv >= 0)) else "MODERATE_LAG")))
+    return dict(n_samples=n, med_drift_1m_c=med1, med_drift_5m_c=round(float(np.median(d5m)), 2) if d5m else None, med_clv_60s_c=med_clv, maker_ratio_pct=mk, sniper_pct=sn, execution_class=cls)
 
-        nums = re.findall(r"[-+]?\d+(?:\.\d+)?", text)
-        return float(nums[-1]) if nums else 0.0
+def probe_clob(get_s: Callable[[], requests.Session], raw_act: list[dict[str, Any]], stats: dict[str, int], lock: threading.Lock, max_samples: int = 12) -> dict[str, Any]:
+    now_t = time.time()
+    buys = sorted([(int(ts), str(a.get("token_id") or a.get("asset") or "").strip(), sf(a.get("price"))) for a in raw_act if str(a.get("side") or "").upper() == "BUY" and 0.03 <= sf(a.get("price")) <= 0.97 and (ts := to_epoch(a.get("timestamp"))) and ts <= now_t - 360], reverse=True)
+    seen: set[str] = set()
+    picked = [(ts, tk, ep) for ts, tk, ep in buys if tk and not (tk in seen or seen.add(tk))][:max_samples]
+    if not picked:
+        return analyze_clob_samples([])
+    def _one(b: tuple[int, str, float]) -> dict[str, Any]:
+        ts, tk, ep = b
+        pay = fetch_json(get_s, CLOB_HIST, {"market": tk, "startTs": ts - 300, "endTs": ts + 7200, "fidelity": 1}, stats, lock, attempts=2)
+        return dict(entry_ts=ts, entry_price=ep, history=(pay.get("history") if isinstance(pay, dict) else []) or [])
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        return analyze_clob_samples(list(ex.map(_one, picked)))
 
-    @staticmethod
-    def get_target_dates(selected_date_labels) -> list:
-        dates = []
-        now = datetime.now()
-        label_map = {
-            "Yesterday": -1,
-            "Today": 0, 
-            "Tomorrow": 1, 
-            "Day After Tomorrow": 2
-        }
-        if isinstance(selected_date_labels, str):
-            selected_date_labels = ["Yesterday", "Today", "Tomorrow", "Day After Tomorrow"] if selected_date_labels == "All Days" else [selected_date_labels]
-        for label in selected_date_labels:
-            if label in label_map:
-                d = now + timedelta(days=label_map[label])
-                dates.append({
-                    "slug": f"{MONTH_NAMES[d.month-1]}-{d.day}-{d.year}",
-                    "display": d.strftime("%d/%m/%Y")
-                })
-        return dates
+def build_event_episodes(settled: pd.DataFrame, delay_c: float = 0.0) -> pd.DataFrame:
+    sub = settled[settled["true_cost"] > 0.05]
+    if sub.empty:
+        return pd.DataFrame()
+    c, pnl, p = sub["true_cost"].to_numpy("float64"), sub["total_pnl"].to_numpy("float64"), sub["avg_price"].clip(0.02, 0.98).to_numpy("float64")
+    pnl_adj = np.maximum(0.0, c + pnl) * (p / np.minimum(0.995, p + max(0.0, delay_c) / 100.0)) - c
+    ep = pd.DataFrame({"ev": sub["event_cluster_id"].to_numpy(), "c": c, "pa": pnl_adj, "ts": sub["last_ts"].fillna(sub["first_ts"]).to_numpy("float64")}).groupby("ev", sort=False).agg(ev_cost=("c", "sum"), ev_pnl_adj=("pa", "sum"), ev_ts=("ts", "max")).reset_index()
+    if len(ep) >= 10 and not (kept := ep[ep["ev_cost"] >= min(5.0, max(1.0, 0.05 * float(ep["ev_cost"].median())))]).empty:
+        ep = kept.reset_index(drop=True)
+    ep["ev_roi_adj"] = (ep["ev_pnl_adj"] / ep["ev_cost"]).clip(-1.0, 8.0)
+    return ep
 
-    @staticmethod
-    def get_bracket_prob(m: dict, books: dict) -> float:
-        try:
-            tokens = json.loads(m.get("clobTokenIds", "[]"))
-            if len(tokens) >= 2:
-                yes_id, no_id = tokens[0], tokens[1]
-                yes_book = books.get(yes_id, {})
-                no_book = books.get(no_id, {})
-                
-                y_bids = yes_book.get("bids", [])
-                y_asks = yes_book.get("asks", [])
-                n_bids = no_book.get("bids", [])
-                n_asks = no_book.get("asks", [])
+def score_wallet(df: pd.DataFrame, cfg: dict[str, Any], z_min: float, clob_probe: dict[str, Any] | None = None, sells_complete: bool = True, now_ts: float | None = None) -> dict[str, Any]:
+    settled = df[df["status"] != "OPEN"] if not df.empty else pd.DataFrame()
+    open_df = df[df["status"] == "OPEN"] if not df.empty else pd.DataFrame()
+    if settled.empty:
+        return dict(copy_verdict="REJECT", hygiene_ok=False, hygiene_fails=["no_settled"], copyability_score=0.0, roi_pct=0.0, shrunk_log_g_pct=0.0, shrunk_log_g_lcb_pct=-5.0)
+    ref_now, pool = (time.time() if now_ts is None else now_ts), (settled if sells_complete else settled[settled["has_act"]])
+    tot_c, tot_p = float(settled["true_cost"].sum()), float(settled["total_pnl"].sum())
+    roi = (tot_p / tot_c * 100.0) if tot_c > 0 else 0.0
+    p_c, c_a = settled["avg_price"].clip(0.02, 0.98), settled["true_cost"].clip(lower=0.0)
+    rp = np.clip(p_c * (1.0 + np.where(c_a > 0.05, settled["total_pnl"] / c_a.replace(0, np.nan), 0.0)), 0.0, 1.0)
+    cap_edge = float(((rp - p_c) * c_a).sum() / max(tot_c, 1.0) * 100.0)
+    denom = float(np.sqrt((pd.DataFrame({"g": settled["event_cluster_id"], "s": c_a * np.sqrt((1 - p_c) / p_c)}).groupby("g", sort=False)["s"].sum() ** 2).sum()))
+    ev_z = tot_p / denom if denom > 0 else 0.0
+    vh = pool["hold_hours"].dropna() if len(pool["hold_hours"].dropna()) >= 5 else settled["hold_hours"].dropna()
+    med_hold = round(float(vh.median()), 2) if len(vh) >= 5 else None
+    hp = settled[settled["hold_hours"].notna()]
+    live_pct = float(hp.loc[hp["hold_hours"] < 1.5, "true_cost"].sum() / max(float(hp["true_cost"].sum()), 1.0) * 100.0) if med_hold is not None else 100.0
+    zs_pct = float((pool["sell_cnt"] == 0).mean() * 100.0) if len(pool) else 0.0
+    pos_p = float(pool.loc[pool["total_pnl"] > 0, "total_pnl"].sum())
+    rd_pct = float(pool.loc[pool["is_hold"] & (pool["total_pnl"] > 0), "total_pnl"].sum() / pos_p * 100.0) if pos_p > 0 else 0.0
+    core_pct = float(settled.loc[(settled["avg_price"] >= 0.20) & (settled["avg_price"] <= 0.80), "true_cost"].sum() / max(tot_c, 1.0) * 100.0)
+    fav_pct = float(settled.loc[settled["avg_price"] >= 0.85, "true_cost"].sum() / max(tot_c, 1.0) * 100.0)
+    hedge_pct = float(settled.loc[settled["is_hedged"], "true_cost"].sum() / max(tot_c, 1.0) * 100.0)
+    ex5 = tot_p - float(settled.nlargest(5, "total_pnl")["total_pnl"].sum())
+    baghold = (float(open_df["total_pnl"].sum()) if not open_df.empty else 0.0) < -0.35 * max(tot_p, 1.0)
 
-                if not y_bids and not y_asks and not n_bids and not n_asks:
-                    return -1.0
+    pr = clob_probe or {}
+    cn, d1m, clv, mk, ec = int(pr.get("n_samples") or 0), pr.get("med_drift_1m_c"), pr.get("med_clv_60s_c"), pr.get("maker_ratio_pct"), str(pr.get("execution_class") or "INSUFFICIENT")
+    delay_c = round(min(10.0, max(0.0, float(d1m))) + (1.5 if (mk or 0) >= 55 else (0.5 if (mk or 0) >= 40 else 0.0)), 2) if (cn >= 3 and d1m is not None) else 1.0
+    ep = build_event_episodes(settled, delay_c=delay_c)
+    n_ev, med_ev = len(ep), (round(float(ep["ev_cost"].median()), 2) if len(ep) else 0.0)
+    g_adj = np.log(np.clip(1.0 + 0.05 * ep["ev_roi_adj"].to_numpy("float64"), 0.01, None)) if n_ev else np.array([0.0])
+    w_eb = n_ev / (n_ev + 20.0)
+    shrunk_g = float(w_eb * g_adj.mean() * 100.0) if n_ev else 0.0
+    shrunk_lcb = shrunk_g - 1.28 * w_eb * (float(np.std(g_adj, ddof=1) / math.sqrt(n_ev) * 100.0) if n_ev >= 2 else 5.0)
+    wf_pos, wf_tot = 0, 0
+    if n_ev:
+        ets = ep["ev_ts"].to_numpy("float64")
+        for lo, hi in ((90, 60), (60, 30), (30, -1)):
+            m = np.isfinite(ets) & (ets >= ref_now - lo * 86400.0) & (ets < ref_now - hi * 86400.0)
+            if int(m.sum()) >= 3:
+                wf_tot += 1
+                wf_pos += int(g_adj[m].mean() > 0)
 
-                if y_bids:
-                    valid_bids = [float(b["price"]) for b in y_bids if "price" in b]
-                    if valid_bids:
-                        return max(valid_bids) * 100.0
+    hold_ok = med_hold is not None and med_hold >= cfg["min_hold"]
+    disc = 16 * np.clip((zs_pct - 55) / 43, 0, 1) + 6 * np.clip((rd_pct - 60) / 35, 0, 1) + (6 if hold_ok else 0) + 6 * np.clip(1 - max(0, live_pct - 10) / 30, 0, 1)
+    struct = 6 * np.clip((core_pct - 40) / 40, 0, 1) + 5 * np.clip(1 - max(0, fav_pct - 10) / 25, 0, 1) + 4 * np.clip(1 - max(0, hedge_pct - 5) / 20, 0, 1) + (4 if ex5 > 0 else 0) + (3 if not baghold else -6)
+    lg_p = float(np.clip((shrunk_g + 0.05) / 1.05, 0, 1) * 8)
+    comp = (min(2.0, lg_p) if shrunk_g <= 0 else lg_p) + 4 * np.clip(cap_edge / 4, 0, 1) + 4 * np.clip(roi / 8, 0, 1)
+    clob_p = 12.0 if (cn < 3 or d1m is None) else float(np.clip(18 * np.clip(1 - max(0, float(d1m)) / 3, 0, 1) - (5 if (mk or 0) >= 55 else 0) + np.clip(float(clv or 0) * 1.5, -3, 3), 0, 18))
+    score = round(float(np.clip(disc + struct + comp + clob_p + (10 * wf_pos / wf_tot if wf_tot else 4.0), 0, 100)), 1)
 
-                if n_asks:
-                    valid_n_asks = [float(a["price"]) for a in n_asks if "price" in a]
-                    if valid_n_asks:
-                        return (1.0 - min(valid_n_asks)) * 100.0
+    sniper_kill = cn >= 5 and ((d1m is not None and float(d1m) > cfg["max_drift"]) or ec == "LATENCY_SNIPER")
+    fails = [msg for bad, msg in (
+        (tot_p <= 0 or roi < cfg["min_roi"], f"ROI {roi:+.1f}%<{cfg['min_roi']}%"), (cap_edge < cfg["min_edge"], f"Edge {cap_edge:+.1f}%"),
+        (n_ev < cfg["min_ev"], f"Ev {n_ev}<{cfg['min_ev']}"), (med_ev < cfg["min_ev_usd"], f"EvSize ${med_ev:.0f}"),
+        (not hold_ok, "Hold N/A" if med_hold is None else f"Hold {med_hold:.1f}h"), (live_pct > cfg["max_live"], f"Live {live_pct:.0f}%"),
+        (zs_pct < cfg["min_zs"], f"ZS {zs_pct:.0f}%"), (rd_pct < cfg["min_rd"], f"RD {rd_pct:.0f}%"),
+        (core_pct < cfg["min_core"], f"Core {core_pct:.0f}%"), (fav_pct > cfg["max_fav"], f">=85c {fav_pct:.0f}%"),
+        (hedge_pct > cfg["max_hedge"], f"Hedge {hedge_pct:.0f}%"), (ex5 <= 0, f"exTop5 ${ex5:+,.0f}"),
+        (baghold, "OpenBaghold"), (sniper_kill, f"Sniper +1m {d1m}c"),
+    ) if bad]
+    verdict = "COPY_READY" if (not fails and tot_p > 0 and roi >= cfg["min_roi"] and shrunk_g > 0 and score >= cfg["min_score"] and (not cfg["strict"] or ev_z >= z_min)) else ("WATCHLIST" if (not sniper_kill and ec != "LATENCY_SNIPER" and tot_p > 0 and roi > 0 and len(fails) <= 1 and score >= 52 and shrunk_g > 0) else "REJECT")
+    return dict(copy_verdict=verdict, hygiene_ok=not fails, hygiene_fails=fails, copyability_score=score, shrunk_log_g_pct=round(shrunk_g, 3), shrunk_log_g_lcb_pct=round(shrunk_lcb, 3), zero_sell_pct=round(zs_pct, 1), clob_drift_1m_c=d1m, clob_clv_60s_c=clv, maker_ratio_pct=mk, execution_class=ec, wf_label=f"{wf_pos}/{wf_tot}", n_events=n_ev, med_event_usd=med_ev, med_hold_hours=med_hold, net_pnl_usd=round(tot_p, 2), roi_pct=round(roi, 2), cap_edge_pct=round(cap_edge, 2), event_z=round(ev_z, 2))
 
-                vol = float(m.get("volume", 0) or 0)
-                if y_asks and (vol > 0 or n_bids):
-                    valid_y_asks = [float(a["price"]) for a in y_asks if "price" in a]
-                    if valid_y_asks:
-                        return min(valid_y_asks) * 100.0
-        except Exception:
-            pass
+# ---------------- STREAMING 3-TIER SCANNER ----------------
+def run_scan(cat: str, rng: str, order_by: str, top_n: int, merge_vol: bool, cfg: dict[str, Any], window_days: int, workers: int = 20, progress_cb: Callable[[float, str], None] | None = None) -> dict[str, Any]:
+    t0, now_ts, stats, lock = time.perf_counter(), time.time(), {"429": 0}, threading.Lock()
+    cut = (now_ts - window_days * 86400.0) if window_days > 0 else None
+    a_evt = math.sqrt(2 * math.log(max(top_n, 2)))
+    em = max(0.0, a_evt - (math.log(max(math.log(max(top_n, 2)), 1.01)) + math.log(4 * math.pi)) / (2 * a_evt))
+    z_min = max(1.65, round(0.75 * em, 2)) if cfg["strict"] else max(1.45, round(0.65 * em, 2))
+    get_s, close_all = _make_pool(max(16, workers))
 
-        vol = float(m.get("volume", 0) or 0)
-        if vol > 0:
-            try:
-                raw_op = m.get("outcomePrices")
-                if raw_op:
-                    prices = json.loads(raw_op) if isinstance(raw_op, str) else raw_op
-                    if prices and len(prices) > 0:
-                        return float(prices[0]) * 100.0
-            except Exception:
-                pass
-
-        return -1.0
-
-    @classmethod
-    async def check_event(cls, session, semaphore, city, date_info, m_type, type_cfg, matches_list, filtered_cities, error_cities):
-        async with semaphore:
-            slug = f"{m_type}-temperature-in-{city['polymarketCity']}-on-{date_info['slug']}"
-            try:
-                async with session.get(f"{GAMMA_URL}/{slug}") as resp:
-                    if resp.status != 200: 
-                        error_cities.append(city["name"])
-                        return
-                    event = await resp.json()
-                markets = event.get("markets", [])
-                if not markets: 
-                    error_cities.append(city["name"])
-                    return
-                
-                book_reqs = []
-                market_map = {}
-                for m in markets:
-                    tokens = json.loads(m.get("clobTokenIds", "[]"))
-                    if len(tokens) < 2:
+    try:
+        if progress_cb:
+            progress_cb(0.05, f"Step 1: Pulling Leaderboard ({cat} • {rng})...")
+        slices = [(p, o) for p in (["MONTH", "ALL"] if rng == "CROSS_MA" else [rng.upper()]) for o in (["PNL", "VOL"] if merge_vol else [order_by])]
+        per_n = min(1000, math.ceil(top_n * (1.5 if len(slices) == 1 else 0.85)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            raw_s = list(ex.map(lambda s: fetch_cursor(get_s, f"{BASE_V2}/leaderboard", {"category": cat, "time_period": s[0], "order_by": s[1], "limit": min(500, max(50, per_n))}, stats, lock, max_pages=math.ceil(per_n / 500), min_pnl_stop=cfg["min_pnl"] if s[1] == "PNL" else None), slices))
+            wmap: dict[str, dict[str, Any]] = {}
+            for rows, _, _ in raw_s:
+                for idx, r in enumerate(rows[:per_n], 1):
+                    w = next((v.lower() for k in ("user_id", "proxyWallet", "proxy_wallet", "user_address", "wallet", "address", "user") if EVM_RE.match(v := str(r.get(k) or "").strip())), "")
+                    if not w:
                         continue
-                    yes_id, no_id = tokens[0], tokens[1]
-                    book_reqs.extend([{"token_id": yes_id}, {"token_id": no_id}])
-                    market_map[yes_id] = {"m": m, "side": "YES", "other": no_id, "event": event}
-                    market_map[no_id] = {"m": m, "side": "NO", "other": yes_id, "event": event}
-                
-                if not book_reqs: 
-                    error_cities.append(city["name"])
-                    return
-                
-                async with session.post(f"{CLOB_URL}/books", json=book_reqs) as books_resp:
-                    if books_resp.status != 200: 
-                        error_cities.append(city["name"])
-                        return
-                    books_data = await books_resp.json()
-                
-                books = {b["asset_id"]: b for b in books_data}
-                sorted_markets = sorted(markets, key=lambda m: cls.parse_val(m.get("groupItemTitle") or m.get("question")))
+                    pnl, vol = sf(r.get("pnl") or r.get("total_pnl")), sf(r.get("vol") or r.get("volume") or r.get("total_volume"))
+                    nm = clean_text(r.get("user_name") or r.get("userName") or r.get("name") or r.get("pseudonym") or "", 48) or f"{w[:6]}...{w[-4:]}"
+                    if w not in wmap or pnl > wmap[w]["pnl"]:
+                        wmap[w] = dict(rank=min(int(sf(r.get("rank"), idx)), wmap[w]["rank"]) if w in wmap else int(sf(r.get("rank"), idx)), user_name=nm, wallet=w, pnl=pnl, pv=round(pnl / vol * 100, 2) if vol > 0 else 0.0, profile_url=f"https://polymarket.com/profile/{w}")
+            if not wmap:
+                return {"error": "Leaderboard trả về rỗng."}
 
-                top_bracket_indices = []
-                if type_cfg.get("gap_filter_enabled", False):
-                    market_yes_candidates = []
-                    for i, m in enumerate(sorted_markets):
-                        prob = cls.get_bracket_prob(m, books)
-                        if prob >= 0:
-                            market_yes_candidates.append((i, prob))
-                    
-                    market_yes_candidates.sort(key=lambda x: x[1], reverse=True)
-                    top_k = int(type_cfg.get("gap_top_k", 2))
-                    top_bracket_indices = [item[0] for item in market_yes_candidates[:top_k]]
-                
-                event_has_match = False
-                for yes_id, info in market_map.items():
-                    if info["side"] != "YES":
-                        continue
-                    m = info["m"]
-                    no_id = info["other"]
-                    evt = info["event"]
-                    
-                    no_book = books.get(no_id, {})
-                    
-                    n_bids = no_book.get("bids", [])
-                    valid_no_bids = [float(b["price"]) for b in n_bids if "price" in b]
-                    best_no_bid = max(valid_no_bids) if valid_no_bids else None
-                    best_bid_depth = sum(float(b.get("size", 0)) for b in n_bids if float(b.get("price", 0)) == best_no_bid) if best_no_bid is not None else 0.0
-                    best_bid_cents = round(best_no_bid * 100, 2) if best_no_bid is not None else 0.0
-                    
-                    n_asks = no_book.get("asks", [])
-                    valid_no_asks = [float(a["price"]) for a in n_asks if "price" in a]
-                    best_no_ask = min(valid_no_asks) if valid_no_asks else None
-                    best_ask_depth = sum(float(a.get("size", 0)) for a in n_asks if float(a.get("price", 0)) == best_no_ask) if best_no_ask is not None else 0.0
-                    best_ask_cents = round(best_no_ask * 100, 2) if best_no_ask is not None else None
-                    
-                    if best_no_ask is not None and best_no_bid is not None:
-                        spread_val = round((best_no_ask - best_no_bid) * 100, 1)
-                        spread_str = f"Spread {spread_val:.1f}¢"
-                    else:
-                        spread_str = "Spread —"
+            all_lb = sorted(wmap.values(), key=lambda x: (x["rank"], -x["pnl"]))
+            skipped = [{**r, "gate": "Surface", "reason": f"PnL ${r['pnl']:,.0f} / P/V {r['pv']:.1f}%"} for r in all_lb if r["pnl"] < cfg["min_pnl"] or r["pv"] < cfg["min_pv"]]
+            s1_pass = [r for r in all_lb if r["pnl"] >= cfg["min_pnl"] and r["pv"] >= cfg["min_pv"]][:top_n]
+            cands, t3, q_zs, max_p = [], 0, max(35.0, cfg["min_zs"] - 20.0), max(2, math.ceil(cfg["max_mkts"] / 500))
 
-                    is_match = False
-                    matched_price = 100.0
-                    target_type = "LIMIT_BID"
-                    
-                    if type_cfg.get("filter_no", True):
-                        min_limit = type_cfg["min_p_no"]
-                        max_limit = type_cfg["max_p_no"]
-                        
-                        pass_gap = True
-                        current_idx = -1
-                        for idx, sm in enumerate(sorted_markets):
-                            if sm['id'] == m['id']:
-                                current_idx = idx
-                                break
+            def _pull(w: str, st_n: str, mp: int, cur: str | None = None) -> tuple[list[dict[str, Any]], bool, str | None]:
+                p = {"user": w, "status": st_n, "limit": 500, **({"sort_by": "TIMESTAMP", "sort_direction": "DESC"} if st_n == "CLOSED" else {})}
+                rs, hm, nc = fetch_cursor(get_s, f"{BASE_V2}/positions", p, stats, lock, max_pages=mp, stop_ts=cut if st_n == "CLOSED" else None, start_cursor=cur)
+                return [{**x, "_q": st_n} for x in rs], hm, nc
 
-                        if type_cfg.get("gap_filter_enabled", True) and top_bracket_indices:
-                            if current_idx != -1:
-                                gap_distance = int(type_cfg.get("gap_value", 4))
-                                for ref_idx in top_bracket_indices:
-                                    if abs(current_idx - ref_idx) <= gap_distance:
-                                        pass_gap = False
-                                        break
-                        
-                        if pass_gap:
-                            has_valid_bid = (best_no_bid is not None) and (best_bid_cents >= min_limit)
-                            if has_valid_bid:
-                                if best_ask_cents is not None and (min_limit <= best_ask_cents <= max_limit):
-                                    is_match = True
-                                    matched_price = best_ask_cents - 0.0001
-                                    target_type = "MARKET_BUY"
-                                elif best_bid_cents is not None and (min_limit <= best_bid_cents < max_limit):
-                                    is_match = True
-                                    matched_price = best_bid_cents
-                                    target_type = "LIMIT_BID"
+            def _audit(row: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+                w = row["wallet"]
+                acts1, _, _ = fetch_cursor(get_s, f"{BASE_V2}/activity", {"user": w, "limit": 100}, stats, lock, max_pages=1)
+                ts_l = [t for a in acts1 if (t := to_epoch(a.get("timestamp") or a.get("created_at"))) is not None]
+                if not ts_l or (now_ts - max(ts_l)) / 86400.0 > cfg["max_idle"]:
+                    return "skip", {**row, "gate": "Tier 1", "reason": "Inactive"}, False
+                all_cids = {str(a.get("condition_id") or "") for a in acts1} - {""}
+                sell_cids = {str(a.get("condition_id") or "") for a in acts1 if str(a.get("side") or "").upper() == "SELL"}
+                if len(all_cids) >= 10 and len(all_cids - sell_cids) / len(all_cids) * 100 < q_zs:
+                    return "skip", {**row, "gate": "Tier 1", "reason": "Early seller"}, False
+                snap = {s: _pull(w, s, 1) for s in SETTLED_ST}
+                flat, any_m = [x for rs, _, _ in snap.values() for x in rs], any(hm for _, hm, _ in snap.values())
+                if not any_m and (len(flat) < cfg["min_ev"] or sum(sf(x.get("realized_pnl")) + sf(x.get("unrealized_pnl")) for x in flat) <= 0):
+                    return "skip", {**row, "gate": "Tier 2", "reason": "Small sample / Neg PnL"}, False
+                act_s = int(cut) if cut else None
+                more_s = [(_pull(w, s, max_p - 1, snap[s][2]) if (snap[s][1] and snap[s][2]) else ([], False, None)) for s in SETTLED_ST]
+                settled_p = [x for s, (mr, _, _) in zip(SETTLED_ST, more_s) for x in (snap[s][0] + mr)]
+                ev_est = len({str(p.get("event_id") or p.get("event_slug") or p.get("condition_id") or "") for p in settled_p} - {""})
+                if any(tr for _, tr, _ in more_s) or (len(settled_p) > cfg["max_mkts"] and ev_est > cfg["max_ev"]):
+                    return "skip", {**row, "gate": "Tier 3: Truncated", "reason": f">{cfg['max_mkts']} settled ({ev_est} ev)"}, True
+                open_p = _pull(w, "OPEN", 3)[0]
+                sells, sells_tr, _ = fetch_cursor(get_s, f"{BASE_V2}/activity", {"user": w, "type": "TRADE", "side": "SELL", "limit": 500, "start": act_s}, stats, lock, max_pages=6, stop_ts=cut, ts_keys=("timestamp",))
+                buys = fetch_cursor(get_s, f"{BASE_V2}/activity", {"user": w, "type": "TRADE", "side": "BUY", "limit": 500, "start": act_s}, stats, lock, max_pages=6, stop_ts=cut, ts_keys=("timestamp",))[0]
+                ledger = build_ledger(settled_p + open_p, sells + buys, sells_complete=not sells_tr, window_days=window_days, now_ts=now_ts)
+                ev = score_wallet(ledger, cfg, z_min, sells_complete=not sells_tr, now_ts=now_ts)
+                if ev["copy_verdict"] in ("COPY_READY", "WATCHLIST"):
+                    ev = score_wallet(ledger, cfg, z_min, clob_probe=probe_clob(get_s, buys, stats, lock, 12), sells_complete=not sells_tr, now_ts=now_ts)
+                if ev["copy_verdict"] in ("COPY_READY", "WATCHLIST"):
+                    return "cand", {**row, **ev}, True
+                return "skip", {**row, "gate": f"Tier 3 ({ev['copyability_score']:.0f}pt)", "reason": " • ".join(ev["hygiene_fails"][:4]) or "Below threshold"}, True
 
-                    if is_match:
-                        event_has_match = True
-                        matches_list.append({
-                            "City": city["name"], 
-                            "Date": date_info["display"], 
-                            "Type": "Highest" if m_type == "highest" else "Lowest",
-                            "Market": m.get("groupItemTitle") or m.get("question"), 
-                            "NO_Bid_Display": f"{best_bid_cents:.1f}¢" if best_no_bid is not None else "Trống",
-                            "NO_Bid_Depth": best_bid_depth,
-                            "NO_Ask_Display": f"{best_ask_cents:.1f}¢" if best_no_ask is not None else "Trống",
-                            "NO_Ask_Depth": best_ask_depth,
-                            "Spread_Display": spread_str,
-                            "MatchedPrice": matched_price,
-                            "TargetType": target_type,
-                            "Link": f"https://polymarket.com/event/{evt['slug']}/{m['slug']}",
-                            "EventTitle": f"{m_type.capitalize()} temperature in {city['name']} on {date_info['display']}?"
-                        })
-                
-                if not event_has_match:
-                    filtered_cities.append(city["name"])
+            futs = [ex.submit(_audit, r) for r in s1_pass]
+            for done, fut in enumerate(as_completed(futs), 1):
+                kind, payload, did_t3 = fut.result()
+                t3 += int(did_t3)
+                (cands if kind == "cand" else skipped).append(payload)
+                if progress_cb and (done % 3 == 0 or done == len(futs)):
+                    progress_cb(0.10 + 0.88 * done / max(len(futs), 1), f"Audited {done}/{len(futs)} • Found {len(cands)} • 429s: {stats['429']}")
+    finally:
+        close_all()
 
-            except Exception:
-                error_cities.append(city["name"])
+    cands.sort(key=lambda r: (2 if r["copy_verdict"] == "COPY_READY" else 1, r["copyability_score"], r["shrunk_log_g_lcb_pct"]), reverse=True)
+    return dict(candidates=cands, skipped_df=pd.DataFrame(skipped), meta=dict(cat=cat, rng=rng, window_days=window_days, total_lb=len(all_lb), t3=t3, rate_429=stats["429"], elapsed=round(time.perf_counter() - t0, 1), scanned_at=datetime.now(VN_TZ).strftime("%H:%M:%S %d/%m")))
 
-    @classmethod
-    async def run_scan(cls, highest_cfg, lowest_cfg, selected_cities, excluded_cities, selected_dates):
-        cities_to_scan = [c for c in CITIES_DATA if c.get("status") == "active"]
-        if excluded_cities:
-            cities_to_scan = [c for c in cities_to_scan if c["name"] not in excluded_cities]
-        if selected_cities:
-            cities_to_scan = [c for c in cities_to_scan if c["name"] in selected_cities]
-            
-        dates = cls.get_target_dates(selected_dates)
-        matches_list = []
-        filtered_cities = []
-        error_cities = []
-        semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY)
-        
-        async with aiohttp.ClientSession() as session:
-            tasks = []
-            for city in cities_to_scan:
-                m_types = city.get("marketType", ["highest", "lowest"])
-                if not isinstance(m_types, list): 
-                    m_types = [m_types]
-                for d in dates:
-                    if highest_cfg["enabled"] and "highest" in m_types:
-                        tasks.append(cls.check_event(session, semaphore, city, d, "highest", highest_cfg, matches_list, filtered_cities, error_cities))
-                    if lowest_cfg["enabled"] and "lowest" in m_types:
-                        tasks.append(cls.check_event(session, semaphore, city, d, "lowest", lowest_cfg, matches_list, filtered_cities, error_cities))
-            await asyncio.gather(*tasks)
-        return matches_list, list(set(filtered_cities)), list(set(error_cities))
+# ---------------- STREAMLIT UI ----------------
+def _metric(col: Any, lbl: str, val: Any, delta: Any = None, dc: str = "normal") -> None:
+    col.metric(lbl, val, delta=delta, delta_color=dc, **({"border": True} if _HAS_BORDER else {}))
 
+def main() -> None:
+    st.set_page_config(page_title=f"Polymarket Wallet Finder v{VERSION}", page_icon="⚡", layout="wide")
+    st.session_state.setdefault("bt_url", os.getenv("BACKTEST_APP_URL", ""))
+    with st.sidebar:
+        st.header(f"⚡ Finder v{VERSION}")
+        cfg = dict(PRESETS[st.radio("Bộ lọc:", list(PRESETS.keys()), index=0)])
+        win = st.selectbox("Cửa sổ", [90, 180, 365, 0], format_func=lambda d: "Toàn bộ" if d == 0 else f"{d} ngày gần nhất", index=0)
+        workers = st.slider("Luồng quét song song", 8, 36, 20, 4)
+        st.session_state["bt_url"] = st.text_input("🔗 URL App Backtest", value=st.session_state["bt_url"], placeholder="https://polymarket-backtest.streamlit.app").strip()
+        st.caption(f"ZS ≥ `{cfg['min_zs']}%` • Hold ≥ `{cfg['min_hold']}h` • ROI ≥ `{cfg['min_roi']}%` • CLOB +1m ≤ `{cfg['max_drift']}¢`")
 
-# --- STREAMLIT UI ---
-st.set_page_config(page_title="PolyWeather Limit Hunter", page_icon="🎯", layout="wide")
+    st.title(f"⚡ Polymarket Pro Wallet Finder v{VERSION}")
+    c1, c2, c3, c4, c5, c6 = st.columns([2.0, 1.3, 0.8, 0.9, 1.0, 1.3], vertical_alignment="bottom")
+    cat, rng, order = CATEGORIES[c1.selectbox("Category", list(CATEGORIES.keys()))], RANGES[c2.selectbox("Range", list(RANGES.keys()))], c3.selectbox("Sort", ["PNL", "VOL"])
+    top_n, merge_v = int(c4.number_input("Top N", 20, 1000, 200, 20)), c5.checkbox("Gộp VOL")
+    if c6.button("🚀 QUÉT NHANH", type="primary", use_container_width=True):
+        with st.status("Đang quét Finder v10...", expanded=True) as box:
+            bar = st.progress(0.02, text="Khởi động...")
+            pack = run_scan(cat, rng, order, top_n, merge_v, cfg, int(win), workers, lambda p, m: bar.progress(min(0.99, p), text=m))
+            if "error" in pack:
+                box.update(label=f"❌ {pack['error']}", state="error")
+            else:
+                bar.progress(1.0, text="Hoàn tất!")
+                box.update(label=f"✅ Quét xong {pack['meta']['total_lb']} ví trong {pack['meta']['elapsed']}s", state="complete", expanded=False)
+                st.session_state["scan_pack"] = pack
 
-st.markdown("<div id='top'></div>", unsafe_allow_html=True)
+    pack = st.session_state.get("scan_pack")
+    if not pack:
+        return
+    cands, sk_df, m, bt_url = pack["candidates"], pack["skipped_df"], pack["meta"], st.session_state["bt_url"]
+    drifts = [c["clob_drift_1m_c"] for c in cands if c.get("clob_drift_1m_c") is not None]
+    avg_d = sum(drifts) / len(drifts) if drifts else None
+    k1, k2, k3, k4 = st.columns(4)
+    _metric(k1, "🟢 Copy-Ready", f"{sum(c['copy_verdict']=='COPY_READY' for c in cands)} ví", f"Tổng đạt: {len(cands)}", "off")
+    _metric(k2, "🟡 Watchlist", f"{sum(c['copy_verdict']=='WATCHLIST' for c in cands)} ví", f"LB {m['total_lb']} • T3 {m['t3']}", "off")
+    _metric(k3, "📡 CLOB +1m TB", f"{avg_d:+.2f}¢" if avg_d is not None else "—", f"Cửa sổ {m['window_days'] or 'All'}d", "inverse" if avg_d is not None else "off")
+    _metric(k4, "⚡ Thời gian", f"{m['elapsed']}s", f"{m['scanned_at']} • 429s: {m['rate_429']}", "off")
 
-# Khởi tạo state từ config.json lưu trên server qua ConfigManager
-if "config_loaded" not in st.session_state:
-    st.session_state.current_config = ConfigManager.load_saved_config()
-    st.session_state.selected_cities = st.session_state.current_config.get("selected_cities", DEFAULT_FAVORITE_CITIES)
-    st.session_state.excluded_cities = st.session_state.current_config.get("excluded_cities", DEFAULT_CONFIG.get("excluded_cities", []))
-    st.session_state.ordered_markets = st.session_state.current_config.get("ordered_markets", [])
-    st.session_state.checked_markets = st.session_state.current_config.get("checked_markets", [])
-    st.session_state.scan_results = None
-    st.session_state.config_loaded = True
-
-config = st.session_state.current_config
-
-st.markdown("""
-<style>
-    .main, .stApp { background-color: #120b0e; }
-    header { background-color: #1c1116 !important; border-bottom: 1px solid #4a2335; }
-    .filter-box { background-color: #1c1116; padding: 20px; border-radius: 12px; border: 1px solid #4a2335; margin-bottom: 20px; box-shadow: 0 4px 15px rgba(236,72,153,0.1); }
-    .type-panel { background-color: #170d12; border: 1px solid #3d1b2b; border-radius: 10px; padding: 15px; margin-top: 5px; }
-    .result-card { background-color: #1c1116; border: 1px solid #4a2335; border-radius: 12px; padding: 15px; margin-bottom: 15px; box-shadow: 0 4px 15px rgba(236,72,153,0.05); }
-    .city-header { color: #fbcfe8; font-size: 1.2rem; font-weight: bold; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; text-shadow: 0 0 8px rgba(244,114,182,0.4); }
-    
-    .price-btn-bid { background-color: #0d4429; color: #3fb950; padding: 4px 12px; border-radius: 4px; font-weight: bold; min-width: 95px; text-align: center; }
-    .price-btn-ask { background-color: #490e15; color: #f85149; padding: 4px 12px; border-radius: 4px; font-weight: bold; min-width: 95px; text-align: center; }
-    .spread-box { background-color: #26161f; color: #f472b6; padding: 4px 10px; border-radius: 4px; font-size: 0.8rem; border: 1px solid #4a2335; text-align: center; }
-    .depth-text { color: #9d8590; font-size: 0.7rem; margin-top: 2px; }
-    
-    a[href="#top"] {
-        position: fixed;
-        bottom: 70px;
-        right: 20px;
-        background-color: #ec4899;
-        color: white !important;
-        padding: 10px 18px;
-        border-radius: 50px;
-        text-decoration: none;
-        font-weight: bold;
-        z-index: 1000;
-        box-shadow: 0 4px 15px rgba(236,72,153,0.4);
-        transition: background 0.3s ease;
-    }
-    a[href="#top"]:hover {
-        background-color: #f43f5e;
-        text-decoration: none;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-with st.container():
-    st.markdown('<div class="filter-box">', unsafe_allow_html=True)
-    all_city_names = sorted([c["name"] for c in CITIES_DATA])
-    
-    st.session_state.selected_cities = [c for c in st.session_state.selected_cities if c not in st.session_state.excluded_cities]
-
-    exclude_options = [c for c in all_city_names if c not in st.session_state.selected_cities]
-    excluded_cities = st.multiselect("EXCLUDE CITIES (BLACKLIST)", exclude_options, default=[c for c in st.session_state.excluded_cities if c in exclude_options])
-    st.session_state.excluded_cities = excluded_cities
-    
-    preset_col1, preset_col2, preset_col3, preset_col4, preset_col5 = st.columns([1.2, 1.2, 0.9, 1.5, 1.2])
-    with preset_col1:
-        if st.button("Morning Cities", use_container_width=True): 
-            st.session_state.selected_cities = [c for c in DEFAULT_FAVORITE_CITIES if c not in st.session_state.excluded_cities]
-            st.session_state.current_config["selected_cities"] = st.session_state.selected_cities
-            ConfigManager.save_config_to_file(st.session_state.current_config)
-            st.rerun()
-    with preset_col2:
-        if st.button("Evening Cities", use_container_width=True):
-            morning_set = set(DEFAULT_FAVORITE_CITIES)
-            st.session_state.selected_cities = [c["name"] for c in CITIES_DATA if c["name"] not in morning_set and c["name"] not in st.session_state.excluded_cities]
-            st.session_state.current_config["selected_cities"] = st.session_state.selected_cities
-            ConfigManager.save_config_to_file(st.session_state.current_config)
-            st.rerun()
-    with preset_col3:
-        if st.button("Clear All", use_container_width=True): 
-            st.session_state.selected_cities = []
-            st.session_state.current_config["selected_cities"] = []
-            ConfigManager.save_config_to_file(st.session_state.current_config)
-            st.rerun()
-    with preset_col4:
-        st.button("🧹 Reset Memory", use_container_width=True, on_click=ConfigManager.clear_all_flags, help="Xóa cờ đánh dấu Checked và Ordered cho chu kỳ mới.")
-    with preset_col5:
-        if st.button("🔄 Reset Defaults", use_container_width=True, help="Khôi phục toàn bộ cài đặt gốc ban đầu"):
-            st.session_state.current_config = DEFAULT_CONFIG.copy()
-            st.session_state.selected_cities = DEFAULT_CONFIG["selected_cities"].copy()
-            st.session_state.excluded_cities = DEFAULT_CONFIG["excluded_cities"].copy()
-            st.session_state.ordered_markets = []
-            st.session_state.checked_markets = []
-            for k in ["chk_scan_highest", "chk_h_no", "num_h_min_no", "num_h_max_no", "chk_h_gap", "num_h_top_k", "num_h_gap",
-                     "chk_scan_lowest", "chk_l_no", "num_l_min_no", "num_l_max_no", "chk_l_gap", "num_l_top_k", "num_l_gap"]:
-                if k in st.session_state:
-                    del st.session_state[k]
-            ConfigManager.save_config_to_file(DEFAULT_CONFIG)
-            st.toast("Đã khôi phục cài đặt mặc định!", icon="🔄")
-            st.rerun()
-    
-    city_names = [c for c in all_city_names if c not in st.session_state.excluded_cities]
-    selected_cities = st.multiselect("SELECT CITIES TO SCAN", city_names, default=[c for c in st.session_state.selected_cities if c in city_names])
-    st.session_state.selected_cities = selected_cities
-    
-    date_options = ["Yesterday", "Today", "Tomorrow", "Day After Tomorrow"]
-    saved_dates = config.get("selected_dates", ["Yesterday", "Today"])
-    valid_saved_dates = [d for d in saved_dates if d in date_options]
-    selected_dates = st.multiselect("SELECT DATES", date_options, default=valid_saved_dates)
-
-    st.markdown("<hr style='border: 1px solid #3d1b2b; margin: 15px 0;'>", unsafe_allow_html=True)
-
-    col_high, col_low = st.columns(2)
-    
-    # 1. BẢNG HIGHEST
-    with col_high:
-        st.markdown('<div class="type-panel">', unsafe_allow_html=True)
-        scan_highest = st.checkbox("🔥 SCAN HIGHEST MARKETS", value=config.get("scan_highest", True), key="chk_scan_highest")
-        
-        st.markdown("<p style='font-weight: 600; color: #f85149; font-size: 0.85rem; margin-top: 5px; margin-bottom: 2px;'>HIGHEST NO PRICE (MIN BID - MAX THRESHOLD)</p>", unsafe_allow_html=True)
-        h_no1, h_no2, h_no3 = st.columns([0.6, 1.2, 1.2])
-        with h_no1:
-            h_filter_no = st.checkbox("Limit", value=config.get("h_filter_no", True), label_visibility="collapsed", key="chk_h_no", disabled=not scan_highest)
-        with h_no2:
-            h_min_p_no = st.number_input("MIN BID", min_value=0.0, max_value=100.0, value=config.get("h_min_p_no", 90.0), step=0.1, format="%.1f", label_visibility="collapsed", key="num_h_min_no", disabled=not scan_highest)
-        with h_no3:
-            h_max_p_no = st.number_input("MAX", min_value=0.0, max_value=100.0, value=config.get("h_max_p_no", 99.9), step=0.1, format="%.1f", help="Ask <= mức này khớp ngay | Trống mức này thì kê Limit", label_visibility="collapsed", key="num_h_max_no", disabled=not scan_highest)
-        st.markdown(f"<p style='color:#9d8590; font-size:0.7rem; margin-top:-8px'>(Ask ≤ {h_max_p_no:.1f}¢: Mua luôn | Trống {h_max_p_no:.1f}¢: Kê Limit)</p>", unsafe_allow_html=True)
-
-        st.markdown("<p style='font-weight: 600; color: #e3b341; font-size: 0.85rem; margin-top: 10px; margin-bottom: 2px;'>HIGHEST GAP FILTER</p>", unsafe_allow_html=True)
-        h_g1, h_g2, h_g3 = st.columns([0.6, 1.2, 1.2])
-        with h_g1:
-            h_gap_filter_enabled = st.checkbox("", value=config.get("h_gap_filter_enabled", True), key="chk_h_gap", disabled=not scan_highest)
-        with h_g2:
-            h_gap_top_k = st.number_input("Top K", min_value=1, max_value=5, value=int(config.get("h_gap_top_k", 2)), step=1, help="Số ô Sell YES cao nhất", label_visibility="collapsed", key="num_h_top_k", disabled=not scan_highest)
-        with h_g3:
-            h_gap_value = st.number_input("Gap", min_value=1, max_value=10, value=int(config.get("h_gap_value", 4)), step=1, help="Khoảng cách ô né cả 2 phía", label_visibility="collapsed", key="num_h_gap", disabled=not scan_highest)
-        st.markdown(f"<p style='color:#9d8590; font-size:0.7rem; margin-top:-8px'>(Né ±{h_gap_value} ô từ Top {h_gap_top_k} cao nhất)</p>", unsafe_allow_html=True)
-        st.markdown('</div>', unsafe_allow_html=True)
-
-    # 2. BẢNG LOWEST
-    with col_low:
-        st.markdown('<div class="type-panel">', unsafe_allow_html=True)
-        scan_lowest = st.checkbox("❄️ SCAN LOWEST MARKETS", value=config.get("scan_lowest", True), key="chk_scan_lowest")
-        
-        st.markdown("<p style='font-weight: 600; color: #f85149; font-size: 0.85rem; margin-top: 5px; margin-bottom: 2px;'>LOWEST NO PRICE (MIN BID - MAX THRESHOLD)</p>", unsafe_allow_html=True)
-        l_no1, l_no2, l_no3 = st.columns([0.6, 1.2, 1.2])
-        with l_no1:
-            l_filter_no = st.checkbox("Limit", value=config.get("l_filter_no", True), label_visibility="collapsed", key="chk_l_no", disabled=not scan_lowest)
-        with l_no2:
-            l_min_p_no = st.number_input("MIN BID", min_value=0.0, max_value=100.0, value=config.get("l_min_p_no", 90.0), step=0.1, format="%.1f", label_visibility="collapsed", key="num_l_min_no", disabled=not scan_lowest)
-        with l_no3:
-            l_max_p_no = st.number_input("MAX", min_value=0.0, max_value=100.0, value=config.get("l_max_p_no", 99.9), step=0.1, format="%.1f", help="Ask <= mức này khớp ngay | Trống mức này thì kê Limit", label_visibility="collapsed", key="num_l_max_no", disabled=not scan_lowest)
-        st.markdown(f"<p style='color:#9d8590; font-size:0.7rem; margin-top:-8px'>(Ask ≤ {l_max_p_no:.1f}¢: Mua luôn | Trống {l_max_p_no:.1f}¢: Kê Limit)</p>", unsafe_allow_html=True)
-            
-        st.markdown("<p style='font-weight: 600; color: #e3b341; font-size: 0.85rem; margin-top: 10px; margin-bottom: 2px;'>LOWEST GAP FILTER</p>", unsafe_allow_html=True)
-        l_g1, l_g2, l_g3 = st.columns([0.6, 1.2, 1.2])
-        with l_g1:
-            l_gap_filter_enabled = st.checkbox("", value=config.get("l_gap_filter_enabled", True), key="chk_l_gap", disabled=not scan_lowest)
-        with l_g2:
-            l_gap_top_k = st.number_input("Top K", min_value=1, max_value=5, value=int(config.get("l_gap_top_k", 1)), step=1, help="Số ô Sell YES cao nhất", label_visibility="collapsed", key="num_l_top_k", disabled=not scan_lowest)
-        with l_g3:
-            l_gap_value = st.number_input("Gap", min_value=1, max_value=10, value=int(config.get("l_gap_value", 3)), step=1, help="Khoảng cách ô né cả 2 phía", label_visibility="collapsed", key="num_l_gap", disabled=not scan_lowest)
-        st.markdown(f"<p style='color:#9d8590; font-size:0.7rem; margin-top:-8px'>(Né ±{l_gap_value} ô từ Top {l_gap_top_k} cao nhất)</p>", unsafe_allow_html=True)
-        st.markdown('</div>', unsafe_allow_html=True)
-
-    st.markdown("---")
-    col_msg, col_toggle, col_save, col_btn = st.columns([2.0, 1.2, 1.0, 1.1])
-    with col_msg: 
-        st.markdown("<p style='color:#9d8590; font-size:0.9rem; margin-top:10px'>🚀 <b>Hunter Mode:</b> Tự động gộp <b>⚡ Mua ngay (Market Buy)</b> & <b>🎯 Kê Limit (Place Limit)</b>. Ô xanh = NO Bid, Ô đỏ = NO Ask.</p>", unsafe_allow_html=True)
-    with col_toggle:
-        st.markdown("<div style='margin-top: 5px;'></div>", unsafe_allow_html=True)
-        only_buy_now = st.toggle("⚡ Chỉ kèo vào luôn", value=False, help="Chỉ hiển thị các kèo khớp ngay (Market Buy)")
-    with col_save:
-        if st.button("💾 Lưu Cài Đặt", use_container_width=True, help="Lưu cấu hình hiện tại để tự động tải lại trong các session tiếp theo"):
-            current_config = {
-                "scan_highest": scan_highest,
-                "h_filter_no": h_filter_no,
-                "h_min_p_no": h_min_p_no,
-                "h_max_p_no": h_max_p_no,
-                "h_gap_filter_enabled": h_gap_filter_enabled,
-                "h_gap_top_k": h_gap_top_k,
-                "h_gap_value": h_gap_value,
-                
-                "scan_lowest": scan_lowest,
-                "l_filter_no": l_filter_no,
-                "l_min_p_no": l_min_p_no,
-                "l_max_p_no": l_max_p_no,
-                "l_gap_filter_enabled": l_gap_filter_enabled,
-                "l_gap_top_k": l_gap_top_k,
-                "l_gap_value": l_gap_value,
-
-                "selected_dates": selected_dates,
-                "selected_cities": selected_cities,
-                "excluded_cities": excluded_cities,
-                "ordered_markets": st.session_state.ordered_markets,
-                "checked_markets": st.session_state.checked_markets
-            }
-            st.session_state.current_config = current_config
-            ConfigManager.save_config_to_file(current_config)
-            st.toast("✅ Đã lưu thông số thành công cho các session sau!", icon="💾")
-    with col_btn: 
-        search_clicked = st.button("Search Markets", type="primary", use_container_width=True)
-    st.markdown('</div>', unsafe_allow_html=True)
-
-if search_clicked:
-    if not scan_highest and not scan_lowest:
-        st.warning("Please check at least one market type to scan (Highest or Lowest).")
+    if not cands:
+        st.info("Không có ví nào đạt chuẩn Copy-Ready / Watchlist trong tập quét này.")
     else:
-        current_config = {
-            "scan_highest": scan_highest,
-            "h_filter_no": h_filter_no,
-            "h_min_p_no": h_min_p_no,
-            "h_max_p_no": h_max_p_no,
-            "h_gap_filter_enabled": h_gap_filter_enabled,
-            "h_gap_top_k": h_gap_top_k,
-            "h_gap_value": h_gap_value,
-            
-            "scan_lowest": scan_lowest,
-            "l_filter_no": l_filter_no,
-            "l_min_p_no": l_min_p_no,
-            "l_max_p_no": l_max_p_no,
-            "l_gap_filter_enabled": l_gap_filter_enabled,
-            "l_gap_top_k": l_gap_top_k,
-            "l_gap_value": l_gap_value,
+        if bt_url and len(cands) >= 2:
+            st.markdown(f"🔗 **[So sánh chéo Top {min(len(cands), 8)} ví trên App Backtest ↗]({bt_url.rstrip('/')}/?{urlencode({'wallets': ','.join(c['wallet'] for c in cands[:8]), 'autorun': '1'})})**")
+        @_FRAGMENT
+        def _table() -> None:
+            em = {"SLOW_ALPHA": "🟢 Slow Alpha", "MODERATE_LAG": "🟡 Mod. Lag", "PASSIVE_MAKER": "🟠 Maker", "LATENCY_SNIPER": "🔴 Sniper"}
+            bt_link = lambda w, n="": f"{bt_url.rstrip('/')}/?{urlencode({'wallet': w, 'autorun': '1', **({'name': n} if n else {})})}" if bt_url else ""
+            df = pd.DataFrame([dict(rank=c["rank"], status="🟢 Copy-Ready" if c["copy_verdict"] == "COPY_READY" else "🟡 Watchlist", user_name=c["user_name"], score=c["copyability_score"], logg=c["shrunk_log_g_pct"], zs=c["zero_sell_pct"], d1m=c["clob_drift_1m_c"], clv=c["clob_clv_60s_c"], mk=c["maker_ratio_pct"], cls=em.get(c["execution_class"], "⚪ N/A"), wf=c["wf_label"], ev=c["n_events"], sz=c["med_event_usd"], hold=c["med_hold_hours"], roi=c["roi_pct"], ez=c["event_z"], wallet=c["wallet"], audit=bt_link(c["wallet"], c["user_name"]), profile=c["profile_url"]) for c in cands])
+            cols = ["rank", "status", "user_name", "score", "logg", "zs", "d1m", "clv", "mk", "cls", "wf", "ev", "sz", "hold", "roi", "ez", "wallet"] + (["audit"] if bt_url else []) + ["profile"]
+            cc = dict(rank=st.column_config.NumberColumn("Hạng", format="#%d"), status=st.column_config.TextColumn("Trạng thái"), user_name=st.column_config.TextColumn("Tên ví"), score=st.column_config.ProgressColumn("Điểm Copy", min_value=0, max_value=100, format="%.1f"), logg=st.column_config.NumberColumn("LogG (+60s)", format="%+.3f%%"), zs=st.column_config.NumberColumn("Zero-Sell", format="%.0f%%"), d1m=st.column_config.NumberColumn("CLOB +1m", format="%+.2f¢"), clv=st.column_config.NumberColumn("CLV 60s", format="%+.2f¢"), mk=st.column_config.NumberColumn("Maker %", format="%.0f%%"), cls=st.column_config.TextColumn("Loại Lệnh"), wf=st.column_config.TextColumn("WF 30d"), ev=st.column_config.NumberColumn("Events", format="%d"), sz=st.column_config.NumberColumn("Size/Ev", format="$%,.0f"), hold=st.column_config.NumberColumn("Hold", format="%.1fh"), roi=st.column_config.NumberColumn("ROI", format="%+.1f%%"), ez=st.column_config.NumberColumn("EventZ", format="%.2f"), wallet=st.column_config.TextColumn("0x"), audit=st.column_config.LinkColumn("Backtest", display_text="Audit ↗"), profile=st.column_config.LinkColumn("Profile", display_text="Mở ↗"))
+            ev = st.dataframe(df[cols], use_container_width=True, hide_index=True, column_config=cc, on_select="rerun", selection_mode="single-row", key="cand_tbl")
+            if sel := getattr(getattr(ev, "selection", None), "rows", []):
+                r = df.iloc[sel[0]]
+                a1, a2, a3 = st.columns([2.2, 1.3, 1.0])
+                a1.info(f"Đang chọn: **{r['user_name']}** (`{r['wallet']}`)")
+                if bt_url:
+                    a2.link_button("🧬 Kiểm Toán 5 Trục ↗", bt_link(str(r["wallet"]), str(r["user_name"])), type="primary", use_container_width=True)
+                a3.link_button("Profile ↗", str(r["profile"]), use_container_width=True)
+        _table()
 
-            "selected_dates": selected_dates,
-            "selected_cities": selected_cities,
-            "excluded_cities": excluded_cities,
-            "ordered_markets": st.session_state.ordered_markets,
-            "checked_markets": st.session_state.checked_markets
-        }
-        st.session_state.current_config = current_config
-        ConfigManager.save_config_to_file(current_config)
+    t1, t2 = st.tabs(["📥 Xuất JSON & 0x", f"⚪ Ví bị loại ({len(sk_df)})"])
+    with t1:
+        js, wl = json.dumps({"schema_version": "2.0", "meta": m, "candidates": cands}, ensure_ascii=False, separators=(",", ":")), "\n".join(c["wallet"] for c in cands)
+        d1, d2 = st.columns(2)
+        d1.download_button("📥 Tải finder_v10.json", js.encode(), "finder_v10.json", "application/json", use_container_width=True)
+        d2.download_button("📋 Tải danh sách 0x", (wl + "\n").encode(), "wallets.txt", "text/plain", use_container_width=True, disabled=not cands)
+        st.code(wl or "(trống)", language="text")
+    with t2:
+        if not sk_df.empty:
+            st.dataframe(sk_df[["rank", "gate", "user_name", "wallet", "reason"]], use_container_width=True, hide_index=True)
 
-        highest_cfg = {
-            "enabled": scan_highest,
-            "filter_no": h_filter_no,
-            "min_p_no": h_min_p_no,
-            "max_p_no": h_max_p_no,
-            "gap_filter_enabled": h_gap_filter_enabled,
-            "gap_top_k": h_gap_top_k,
-            "gap_value": h_gap_value
-        }
-
-        lowest_cfg = {
-            "enabled": scan_lowest,
-            "filter_no": l_filter_no,
-            "min_p_no": l_min_p_no,
-            "max_p_no": l_max_p_no,
-            "gap_filter_enabled": l_gap_filter_enabled,
-            "gap_top_k": l_gap_top_k,
-            "gap_value": l_gap_value
-        }
-
-        with st.spinner("Hunting Opportunities..."):
-            res, filt, err = asyncio.run(MarketScanner.run_scan(
-                highest_cfg, lowest_cfg,
-                selected_cities, excluded_cities, selected_dates
-            ))
-            st.session_state.scan_results = {
-                "matches": res,
-                "filtered": filt,
-                "errors": err
-            }
-
-if st.session_state.scan_results is not None:
-    scan_data = st.session_state.scan_results
-    results = scan_data["matches"]
-    filtered_raw = scan_data["filtered"]
-    errors_raw = scan_data["errors"]
-    
-    actual_scanned_list = [c["name"] for c in CITIES_DATA if c.get("status") == "active" and c["name"] not in excluded_cities]
-    if selected_cities:
-        actual_scanned_list = [c for c in actual_scanned_list if c in selected_cities]
-        
-    total_scanned_cities = len(actual_scanned_list)
-
-    df = pd.DataFrame(results) if results else pd.DataFrame()
-
-    if only_buy_now and not df.empty:
-        df = df[df["TargetType"] == "MARKET_BUY"]
-
-    # --- SẮP XẾP ƯU TIÊN THỜI GIAN GẦN RESOLVE NHẤT ---
-    if not df.empty:
-        # Tính thời gian còn lại đến resolve (giây & display text)
-        df["SecondsUntilResolve"] = df.apply(lambda r: CityTimeManager.get_seconds_until_resolve(r["City"], r["Date"]), axis=1)
-        df["TimeLeftDisplay"] = df.apply(lambda r: CityTimeManager.get_hours_until_resolve(r["City"], r["Date"]), axis=1)
-        
-        # Priority: Market Buy (0) ưu tiên hơn Limit Bid (1)
-        df["Priority"] = df["TargetType"].apply(lambda x: 0 if x == "MARKET_BUY" else 1)
-        
-        # Sắp xếp các dòng: Gần resolve nhất -> Ưu tiên Buy -> Giá khớp
-        df = df.sort_values(by=["SecondsUntilResolve", "Priority", "MatchedPrice"], ascending=[True, True, True])
-
-    # Sắp xếp danh sách thành phố: Thành phố có market gần resolve nhất lên đầu
-    sorted_cities = (
-        df.groupby('City')
-        .agg({'SecondsUntilResolve': 'min', 'MatchedPrice': 'min'})
-        .sort_values(by=['SecondsUntilResolve', 'MatchedPrice'], ascending=[True, True])
-        .index if not df.empty else []
-    )
-    matched_cities_count = len(sorted_cities)
-
-    no_match_at_all = [c for c in actual_scanned_list if c not in sorted_cities]
-    error_list = [c for c in no_match_at_all if c in errors_raw]
-    filtered_list = [c for c in no_match_at_all if c not in error_list]
-
-    col_title, col_badges = st.columns([1.6, 2.6])
-    with col_title:
-        badge_color = "#ec4899" if matched_cities_count > 0 else "#f85149"
-        
-        buy_now_cnt = len(df[df['TargetType'] == 'MARKET_BUY']) if not df.empty else 0
-        limit_cnt = len(df[df['TargetType'] == 'LIMIT_BID']) if not df.empty else 0
-        
-        st.markdown(
-            f"### Hunt Results <span style='background:{badge_color}; padding:2px 10px; border-radius:10px; font-size:0.8rem'>{matched_cities_count}/{total_scanned_cities} Cities</span> "
-            f"<span style='background:#0d4429; color:#3fb950; padding:2px 8px; border-radius:8px; font-size:0.75rem'>⚡ {buy_now_cnt} Buy</span> "
-            f"<span style='background:#3a2d0c; color:#e3b341; padding:2px 8px; border-radius:8px; font-size:0.75rem'>🎯 {limit_cnt} Limit</span>", 
-            unsafe_allow_html=True
-        )
-        
-        if st.session_state.ordered_markets:
-            ordered_summary = []
-            for item in st.session_state.ordered_markets:
-                match = re.search(r"(Highest|Lowest) temperature in ([a-zA-Z\s]+) on", item)
-                if match:
-                    ordered_summary.append(f"{match.group(2)} ({match.group(1)[:4].upper()})")
-                else:
-                    ordered_summary.append(item[:15] + "...")
-            summary_str = ", ".join(ordered_summary)
-            st.markdown(f"<p style='color:#3fb950; font-size:0.85rem; margin-top:6px; margin-bottom:0px;'><b>🟢 Ordered:</b> {summary_str}</p>", unsafe_allow_html=True)
-        else:
-            st.markdown("<p style='color:#9d8590; font-size:0.85rem; margin-top:6px; margin-bottom:0px;'><b>🟢 Ordered:</b> None</p>", unsafe_allow_html=True)
-        
-    with col_badges:
-        badges_html = ""
-        if filtered_list:
-            badges_html += f"<span style='color: #e3b341; font-size: 0.85rem; font-weight: bold; margin-right: 5px;'>🟡 FILTERED OUT:</span>"
-            for city in sorted(filtered_list):
-                badges_html += f"<span style='background-color: #3a2d0c; color: #e3b341; padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: bold; margin-right: 6px; border: 1px solid #e3b341; display: inline-block; margin-bottom: 4px;'>{city}</span>"
-        
-        if error_list:
-            if filtered_list:
-                badges_html += "<span style='margin-right: 15px;'></span>"
-            badges_html += f"<span style='color: #f85149; font-size: 0.85rem; font-weight: bold; margin-right: 5px;'>🔴 NO MARKET / API ERROR:</span>"
-            for city in sorted(error_list):
-                badges_html += f"<span style='background-color: #490e15; color: #f85149; padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: bold; margin-right: 6px; border: 1px solid #f85149; display: inline-block; margin-bottom: 4px;'>{city}</span>"
-        
-        if not filtered_list and not error_list:
-            badges_html = "<span style='color: #ec4899; font-size: 0.85rem; font-style: italic; font-weight: bold;'>✅ All selected cities matched perfectly!</span>"
-            
-        st.markdown(f"<div style='margin-top: 10px;'>{badges_html}</div>", unsafe_allow_html=True)
-
-    if not df.empty:
-        for city_name in sorted_cities:
-            # Sắp xếp các sự kiện trong thành phố theo thời gian resolve gần nhất
-            city_results = df[df['City'] == city_name].sort_values(
-                by=["SecondsUntilResolve", "Priority", "MatchedPrice"], 
-                ascending=[True, True, True]
-            )
-            with st.container():
-                st.markdown(f"""<div class="result-card"><div class="city-header"><span>{city_name}</span></div>""", unsafe_allow_html=True)
-                
-                # Duyệt theo thứ tự các event_title đã được sắp xếp
-                for event_title in city_results['EventTitle'].unique():
-                    event_markets = city_results[city_results['EventTitle'] == event_title]
-                    
-                    # Lấy chuỗi đếm ngược thời gian
-                    time_left_str = event_markets.iloc[0]['TimeLeftDisplay']
-                    
-                    if time_left_str:
-                        if "hết hạn" in time_left_str:
-                            time_tag = f" &nbsp; <span style='background-color:#490e15; color:#f85149; padding: 2px 7px; border-radius: 4px; font-size: 0.75rem; font-weight:bold; border:1px solid #f85149;'>⏳ {time_left_str}</span>"
-                        else:
-                            time_tag = f" &nbsp; <span style='background-color:#26161f; color:#f472b6; padding: 2px 7px; border-radius: 4px; font-size: 0.75rem; font-weight:bold; border:1px solid #4a2335;'>⏳ {time_left_str}</span>"
-                    else:
-                        time_tag = ""
-
-                    is_ordered = event_title in st.session_state.ordered_markets
-                    is_checked = event_title in st.session_state.checked_markets
-                    
-                    if is_ordered:
-                        title_color = "#3fb950"
-                        badge = " &nbsp; <span style='background-color:#14472c; color:#3fb950; padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; font-weight:bold;'>🟢 ORDERED</span>"
-                        row_bg = "background-color: #0d2a1a; border: 1px solid #3fb950; border-radius: 8px; opacity: 1.0;"
-                    elif is_checked:
-                        title_color = "#e3b341"
-                        badge = " &nbsp; <span style='background-color:#3a2d0c; color:#e3b341; padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; font-weight:bold;'>🟡 CHECKED (MONITORING)</span>"
-                        row_bg = "background-color: #211b0a; border: 1px solid #e3b341; border-radius: 8px; opacity: 1.0;"
-                    else:
-                        title_color = "#e6edf3"
-                        badge = ""
-                        row_bg = "border-bottom: 1px solid #4a2335; opacity: 1.0;"
-                    
-                    title_col, check_btn_col, order_btn_col = st.columns([4, 1, 1])
-                    with title_col:
-                        st.markdown(f"<div style='color:{title_color}; font-size:0.95rem; margin-bottom:10px; margin-top: 5px; font-weight: bold;'>{event_title}{time_tag}{badge}</div>", unsafe_allow_html=True)
-                    
-                    with check_btn_col:
-                        chk_text = "Uncheck" if is_checked else "Checked ✔"
-                        st.button(chk_text, key=f"chk_{event_title}", on_click=ConfigManager.toggle_checked_status, args=(event_title,), use_container_width=True)
-                        
-                    with order_btn_col:
-                        btn_text = "Cancel Order" if is_ordered else "Order 🚀"
-                        st.button(btn_text, key=f"btn_{event_title}", on_click=ConfigManager.toggle_ordered_status, args=(event_title,), use_container_width=True)
-                    
-                    for _, row in event_markets.iterrows():
-                        safe_id = re.sub(r'[^a-zA-Z0-9]', '', f"{row['Market']}_{row['City']}_{row['TargetType']}")
-                        
-                        target_tag = (
-                            "<span style='background-color:#0d4429; color:#3fb950; padding:2px 8px; border-radius:4px; font-size:0.75rem; font-weight:bold; margin-left:8px; border:1px solid #3fb950;'>⚡ BUY NOW (ASK)</span>"
-                            if row.get('TargetType') == 'MARKET_BUY'
-                            else "<span style='background-color:#3a2d0c; color:#e3b341; padding:2px 8px; border-radius:4px; font-size:0.75rem; font-weight:bold; margin-left:8px; border:1px solid #e3b341;'>🎯 PLACE LIMIT</span>"
-                        )
-                        
-                        row_html = f"""
-                        <!DOCTYPE html>
-                        <html>
-                        <head>
-                        <style>
-                            body {{
-                                background-color: transparent;
-                                margin: 0;
-                                padding: 0;
-                                color: #e6edf3;
-                                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-                                overflow: hidden;
-                            }}
-                            .market-row {{
-                                display: flex;
-                                align-items: center;
-                                justify-content: space-between;
-                                padding: 10px;
-                                font-size: 0.9rem;
-                                box-sizing: border-box;
-                                height: 68px;
-                            }}
-                            .price-btn-bid {{ background-color: #0d4429; color: #3fb950; padding: 4px 12px; border-radius: 4px; font-weight: bold; min-width: 95px; text-align: center; }}
-                            .price-btn-ask {{ background-color: #490e15; color: #f85149; padding: 4px 12px; border-radius: 4px; font-weight: bold; min-width: 95px; text-align: center; }}
-                            .spread-box {{ background-color: #26161f; color: #f472b6; padding: 4px 10px; border-radius: 4px; font-size: 0.8rem; border: 1px solid #4a2335; text-align: center; min-width: 85px; }}
-                            .depth-text {{ color: #9d8590; font-size: 0.7rem; margin-top: 2px; text-align: center; }}
-                            .copy-link {{ background-color: #ec4899; color: white !important; padding: 6px 14px; border-radius: 6px; text-decoration: none; font-size: 0.9rem; border: none; cursor: pointer; font-weight: bold; box-shadow: 0 2px 8px rgba(236,72,153,0.3); transition: all 0.2s ease; }}
-                            .copy-link:hover {{ background-color: #f43f5e; }}
-                        </style>
-                        </head>
-                        <body>
-                        <div class="market-row" style="{row_bg}">
-                            <div style="flex:2; color:#e6edf3; font-weight: 500; padding-right:10px;">
-                                {row['Market']} {target_tag}
-                            </div>
-                            <div style="flex:2; display:flex; gap:15px; justify-content:center; align-items:center">
-                                <div style="text-align:center">
-                                    <div class="price-btn-bid">No Bid {row['NO_Bid_Display']}</div>
-                                    <div class="depth-text">${row['NO_Bid_Depth']:,.0f}</div>
-                                </div>
-                                <div class="spread-box">{row['Spread_Display']}</div>
-                                <div style="text-align:center">
-                                    <div class="price-btn-ask">No Ask {row['NO_Ask_Display']}</div>
-                                    <div class="depth-text">${row['NO_Ask_Depth']:,.0f}</div>
-                                </div>
-                            </div>
-                            <div style="flex:1; text-align:right">
-                                <textarea id="txt_{safe_id}" style="position:absolute; left:-9999px;">{row['Link']}</textarea>
-                                <button id="btn_{safe_id}" onclick="copyToClipboard()" class="copy-link">Copy Link</button>
-                            </div>
-                        </div>
-                        <script>
-                        function copyToClipboard() {{
-                            var copyText = document.getElementById("txt_{safe_id}");
-                            copyText.select();
-                            copyText.setSelectionRange(0, 99999);
-                            try {{
-                                var successful = document.execCommand('copy');
-                                if (successful) {{
-                                    var btn = document.getElementById("btn_{safe_id}");
-                                    btn.innerText = "Copied!";
-                                    btn.style.backgroundColor = "#ffb7c5";
-                                    btn.style.color = "#4a1525";
-                                    setTimeout(function() {{
-                                        btn.innerText = "Copy Link";
-                                        btn.style.backgroundColor = "#ec4899";
-                                        btn.style.color = "white";
-                                    }}, 2000);
-                                }}
-                            }} catch (err) {{}}
-                        }}
-                        </script>
-                        </body>
-                        </html>
-                        """
-                        st.components.v1.html(row_html, height=68)
-                    
-                st.markdown("</div>", unsafe_allow_html=True)
-    else:
-        st.warning("No markets match your criteria.")
-
-    st.markdown('[↑ Back to Top](#top)')
-else:
-    st.info("Select cities and filters, then click 'Search Markets' to begin.")
+if __name__ == "__main__":
+    main()
